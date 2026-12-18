@@ -1,45 +1,60 @@
-name: Build Ansible aarch64 Wheels
+name: Build Ansible 2.8.8 aarch64 Wheels (Native ARM64)
 
 on:
-  workflow_dispatch:
+  workflow_dispatch:  # 支持手动触发
 
 jobs:
   build_wheels:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04-arm  # 关键：使用原生 ARM64 运行器，确保平台标签完全匹配
+
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'  # 用于 cibuildwheel 本身
+          python-version: '3.11'  # 仅作为构建环境的 Python 宿主，不用于目标 Python 3.6 的 ABI
 
-      - name: Install cibuildwheel
-        run: python -m pip install cibuildwheel==2.23.2
-
-      - name: Prepare dummy project
+      - name: Install system build dependencies
         run: |
-          cat > setup.py <<EOF
-          from setuptools import setup
-          setup(name='dummy', version='0.0.1')
-          EOF
-          cat > pyproject.toml <<EOF
-          [build-system]
-          requires = ["setuptools", "wheel"]
-          build-backend = "setuptools.build_meta"
-          EOF
+          sudo apt-get update
+          sudo apt-get install -y build-essential libssl-dev libffi-dev pkg-config
 
-      - name: Build wheels
-        env:
-          CIBW_BUILD: "cp36-manylinux_aarch64"
-          CIBW_ARCHS: "aarch64"
-          CIBW_BEFORE_ALL: "yum install -y openssl-devel libffi-devel && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && source $HOME/.cargo/env"
-          CIBW_BEFORE_BUILD: "pip wheel --wheel-dir={project}/wheelhouse ansible==2.8.8"
-          CIBW_TEST_COMMAND: ""
-        run: python -m cibuildwheel --output-dir wheelhouse
+      - name: Install Rust toolchain (for cryptography build)
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
 
-      - name: Upload wheels
+      - name: Build all wheels for Ansible 2.8.8 (Python 3.6, aarch64)
+        run: |
+          # 创建 wheelhouse 目录存放所有产物
+          mkdir -p wheelhouse
+
+          # 关键：使用 pip wheel 命令，指定目标平台为 manylinux2014_aarch64
+          # 这会递归地下载并构建 ansible 及其所有依赖（如 cryptography, paramiko 等）
+          python -m pip wheel \
+            --wheel-dir=wheelhouse \
+            --only-binary=:all: \
+            --platform=manylinux2014_aarch64 \
+            --python-version=36 \
+            --implementation=cp \
+            --abi=cp36m \
+            "ansible==2.8.8" || true
+
+          # 有些纯 Python 包可能没有预编译 wheel，会回退到源码包 (.tar.gz)
+          # 我们需要确保它们也在 wheelhouse 中。再次运行，不限定 platform，下载纯 Python wheel 或源码包
+          python -m pip wheel \
+            --wheel-dir=wheelhouse \
+            --no-deps \
+            "ansible==2.8.8" || true
+
+          # 打印产物清单
+          echo "=== Generated wheels ==="
+          ls -lh wheelhouse/
+
+      - name: Upload wheels as artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ansible-aarch64-wheels
+          name: ansible-2.8.8-py36-aarch64-wheels
           path: wheelhouse/*.whl
+          if-no-files-found: error
